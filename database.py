@@ -39,6 +39,7 @@ async def init_db_pool() -> Optional[asyncpg.Pool]:
                 min_size=1,
                 max_size=10,
                 command_timeout=30,
+                statement_cache_size=0,
             )
         elif os.path.exists(cloud_sql_socket_dir):
             print(f"[db] Connecting via Cloud SQL Unix socket: {cloud_sql_socket_dir}")
