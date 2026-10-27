@@ -14,6 +14,9 @@ from pydantic import BaseModel
 from typing import Optional, Tuple
 from supabase import create_client, Client
 from dotenv import load_dotenv
+from zoneinfo import ZoneInfo
+
+_BRATISLAVA_TZ = ZoneInfo("Europe/Bratislava")
 
 from call_context import booking_operation_id, create_call_context, verify_call_context
 
@@ -1431,32 +1434,21 @@ def _parse_iso_to_utc(iso_str: str) -> datetime.datetime:
 def _parse_elevenlabs_to_utc(iso_str: str) -> datetime.datetime:
     """
     Parse a timestamp from ElevenLabs voice assistant and return a UTC datetime.
-    IMPORTANT: ElevenLabs sends local Slovak time (Europe/Bratislava = UTC+2 in summer)
-    but may attach 'Z' or no offset. We ALWAYS treat the numeric time as local time
-    and convert to UTC by subtracting 2 hours.
-    Example: '2026-07-29T10:00:00Z' -> 10:00 local -> 08:00 UTC
-    Example: '2026-07-29T10:00:00'  -> 10:00 local -> 08:00 UTC
-    Example: '2026-07-29T10:00:00+02:00' -> already correct, 10:00+02:00 -> 08:00 UTC
+    IMPORTANT: ElevenLabs sends local Slovak wall-clock time (Europe/Bratislava).
+    It may attach 'Z', '+02:00', '+01:00' or no offset. We strip any trailing offset
+    and treat the numeric date/time strictly as local Europe/Bratislava time,
+    then convert to UTC accurately accounting for summer (CEST UTC+2) or winter (CET UTC+1).
     """
-    clean = iso_str.strip()
-    # Remove Z suffix - we don't trust it from ElevenLabs
-    clean = clean.rstrip("Z")
-    # Remove any existing offset (we'll add the correct one)
-    # Check for +HH:MM or +HH or -HH:MM patterns at the end
+    clean = (iso_str or "").strip().rstrip("Z")
     if "T" in clean:
-        time_part = clean.split("T")[1]
-        # Find offset position: look for + or - in time part (not in date part)
+        date_part, time_part = clean.split("T", 1)
         for i in range(len(time_part) - 1, -1, -1):
             if time_part[i] in ('+', '-') and i > 0:
-                # Found offset, strip it
-                clean = clean.split("T")[0] + "T" + time_part[:i]
+                time_part = time_part[:i]
                 break
-    # Now clean is like "2026-07-29T10:00:00" - naive local time
-    # Add correct Europe/Bratislava offset (+02:00 CEST / +01:00 CET)
-    # For simplicity, use +02:00 (summer time, which covers most booking season)
-    clean += "+02:00"
-    dt = datetime.datetime.fromisoformat(clean)
-    return dt.astimezone(datetime.timezone.utc)
+        clean = f"{date_part}T{time_part}"
+    dt_local = datetime.datetime.fromisoformat(clean).replace(tzinfo=_BRATISLAVA_TZ)
+    return dt_local.astimezone(datetime.timezone.utc)
 
 
 def _get_ntc_busy_courts(start_dt: datetime.datetime, end_dt: datetime.datetime) -> set:
@@ -1577,11 +1569,15 @@ async def send_ntc_booking_notification(phone: str, sport: str, court_id: str, s
 
     # 3. Format date & time (in Europe/Bratislava timezone)
     try:
-        clean_start = start_iso.replace("Z", "+00:00")
-        if "+" not in clean_start and "-" not in clean_start.split("T")[-1]:
-            clean_start += "+02:00"
-        
-        start_dt = datetime.datetime.fromisoformat(clean_start)
+        clean_start = (start_iso or "").strip().rstrip("Z")
+        if "T" in clean_start:
+            d_part, t_part = clean_start.split("T", 1)
+            for i in range(len(t_part) - 1, -1, -1):
+                if t_part[i] in ('+', '-') and i > 0:
+                    t_part = t_part[:i]
+                    break
+            clean_start = f"{d_part}T{t_part}"
+        start_dt = datetime.datetime.fromisoformat(clean_start).replace(tzinfo=_BRATISLAVA_TZ)
         
         date_formatted = start_dt.strftime("%d. %m. %Y").replace(" 0", " ")
         if date_formatted.startswith("0"):
