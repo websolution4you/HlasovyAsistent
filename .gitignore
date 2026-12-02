@@ -1,2 +1,8 @@
 __pycache__/
 *.py[cod]
+.env
+.env.*
+azure/.env.azure
+!.env*.example
+!azure/env.azure.example
+

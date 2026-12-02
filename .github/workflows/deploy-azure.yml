@@ -1,0 +1,62 @@
+name: Deploy to Azure Container Apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_replicas:
+        description: "Minimum replicas (0 = standby/scale-to-zero, 1 = no cold start)"
+        required: false
+        default: "1"
+  push:
+    branches:
+      - ntc_test
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AZURE_RESOURCE_GROUP: telio-rg
+  AZURE_ACR_NAME: acrteliohlasovy
+  AZURE_CONTAINER_APP_NAME: hlasovy-asistent
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Build and push image in Azure Container Registry
+        run: |
+          IMAGE_TAG="${GITHUB_SHA::7}-$(date +%Y%m%d%H%M)"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          az acr build \
+            --registry "$AZURE_ACR_NAME" \
+            --image "$AZURE_CONTAINER_APP_NAME:$IMAGE_TAG" \
+            --image "$AZURE_CONTAINER_APP_NAME:latest" \
+            .
+
+      - name: Update Azure Container App
+        run: |
+          ACR_SERVER=$(az acr show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_ACR_NAME" --query loginServer -o tsv)
+          MIN_REP="${{ github.event.inputs.min_replicas || '1' }}"
+          az containerapp update \
+            --name "$AZURE_CONTAINER_APP_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --image "$ACR_SERVER/$AZURE_CONTAINER_APP_NAME:$IMAGE_TAG" \
+            --min-replicas "$MIN_REP"
+
+      - name: Verify health endpoint
+        run: |
+          FQDN=$(az containerapp show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_CONTAINER_APP_NAME" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "Deployed URL: https://$FQDN"
+          curl -fsSL "https://$FQDN/health"
+          echo ""
+          curl -fsSL "https://$FQDN/health/config"
+          echo ""
