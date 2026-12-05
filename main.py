@@ -755,6 +755,19 @@ def health_config():
     }
 
 
+@app.get("/health/db")
+async def health_db():
+    """Lightweight DB keep-alive check that executes SELECT 1 on the pool."""
+    pool = get_pool()
+    if not pool:
+        return {"status": "degraded", "db": False}
+    try:
+        val = await db_fetchval("SELECT 1")
+        return {"status": "ok", "db": val == 1}
+    except Exception as exc:
+        return {"status": "error", "db": False, "detail": str(exc)}
+
+
 @app.get("/twilio/token")
 async def get_twilio_token():
     """
